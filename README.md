@@ -185,6 +185,10 @@ confirmação antes da chamada. `SERPRO_TRIAL=1` usa o ambiente de demonstraçã
 | `ESOCIAL_AMBIENTE` | 1 | 1 produção, 2 produção restrita (testes) |
 | `BACKUP_DIR` / `BACKUP_KEEP` | `DATA_DIR/backups` / 14 | backup diário automático |
 
+Os dados da nota fiscal (`NFSE_*`, exceto certificado e senha) também podem ser configurados em
+**Notas fiscais > Configurar**: estado e município (lista do IBGE), código do serviço, situação no Simples,
+regime especial etc. O que for salvo no painel vale no lugar do `.env`, sem reiniciar.
+
 ## Segurança
 
 - Exponha na internet só atrás de HTTPS (proxy reverso) e com `COOKIE_SECURE=true`. Use uma senha forte.

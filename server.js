@@ -144,14 +144,28 @@ if (!hasColumn('bills', 'nf_day')) db.exec('ALTER TABLE bills ADD COLUMN nf_day 
 if (!hasColumn('nfse', 'source')) db.exec('ALTER TABLE nfse ADD COLUMN source TEXT'); // NULL = emitted here, portal = imported
 if (!hasColumn('nfse', 'cancelled_at')) db.exec('ALTER TABLE nfse ADD COLUMN cancelled_at TEXT; ALTER TABLE nfse ADD COLUMN cancel_reason TEXT; ALTER TABLE nfse ADD COLUMN cancel_xml TEXT; ALTER TABLE nfse ADD COLUMN auto INTEGER NOT NULL DEFAULT 0');
 
+// NFS-e settings: the .env values, overridden by what was saved in the panel (settings table, same key names).
+// The certificate and its password stay in the .env only.
+const NFSE_KEYS = ['NFSE_AMBIENTE', 'NFSE_SERIE', 'NFSE_COD_MUNICIPIO', 'NFSE_FONE', 'NFSE_EMAIL', 'NFSE_OP_SIMPLES', 'NFSE_REG_AP_TRIB_SN',
+  'NFSE_REG_ESP_TRIB', 'NFSE_COD_TRIB_NAC', 'NFSE_COD_TRIB_MUN', 'NFSE_COD_NBS', 'NFSE_PIS_COFINS_CST', 'NFSE_P_TOT_TRIB_SN'];
+function nfseEnv() {
+  const env = { ...process.env };
+  for (const r of db.prepare(`SELECT key, value FROM settings WHERE key IN (${NFSE_KEYS.map(() => '?').join()})`).all(...NFSE_KEYS)) env[r.key] = r.value;
+  return env;
+}
 // NFS-e is optional: enabled only when a certificate is configured.
 const NFSE = (() => {
   if (!process.env.NFSE_CERT_PATH) return { error: 'NFS-e não configurada (NFSE_CERT_PATH)' };
+  let cred;
   try {
-    const cred = nfse.loadCertificate(process.env.NFSE_CERT_PATH, process.env.NFSE_CERT_PASSWORD || '');
-    return { cred, cfg: nfse.readConfig(process.env, cred.cnpj) };
+    cred = nfse.loadCertificate(process.env.NFSE_CERT_PATH, process.env.NFSE_CERT_PASSWORD || '');
   } catch (err) {
     return { error: err.message };
+  }
+  try {
+    return { cred, cfg: nfse.readConfig(nfseEnv(), cred.cnpj) };
+  } catch (err) {
+    return { cred, error: err.message }; // certificate ok, settings missing: fill them in the panel
   }
 })();
 // Receita Federal via SERPRO Integra Contador (optional: needs the Consumer Key/Secret and the certificate).
@@ -1350,7 +1364,8 @@ async function syncNfse() {
     const part = (x, n) => x.match(new RegExp(`<${n}[\\s>][\\s\\S]*?</${n}>`))?.[0] ?? '';
     const unesc = (t) => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
     const utc = (d) => new Date(d).toISOString().slice(0, 19).replace('T', ' ');
-    let nsu = Number(db.prepare("SELECT value FROM settings WHERE key = 'adn_nsu'").get()?.value || 0);
+    const nsuKey = NFSE.cfg.ambiente === '1' ? 'adn_nsu' : 'adn_nsu_2'; // each environment has its own sequence
+    let nsu = Number(db.prepare('SELECT value FROM settings WHERE key = ?').get(nsuKey)?.value || 0);
     let imported = 0, cancelled = 0;
     const ins = db.prepare(`INSERT OR IGNORE INTO nfse (period, ambiente, serie, ndps, dps_id, status, chave, numero, customer_name, amount, competencia, description, xml, created_at, source)
       VALUES (?, '1', ?, ?, ?, 'issued', ?, ?, ?, ?, ?, ?, ?, ?, 'portal')`);
@@ -1374,7 +1389,7 @@ async function syncNfse() {
             .run(utc(val(d.xml, 'dhProc') || val(d.xml, 'dhEvento')), reason, d.xml, val(d.xml, 'chNFSe')).changes;
         }
       }
-      db.prepare("INSERT INTO settings (key, value) VALUES ('adn_nsu', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(nsu));
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(nsuKey, String(nsu));
     }
     if (imported || cancelled) console.log(`Portal Nacional: ${imported} nota(s) importada(s), ${cancelled} cancelamento(s)`);
     return { imported, cancelled };
@@ -1427,7 +1442,51 @@ setInterval(backupDaily, 3600_000);
 setTimeout(runSchedules, 20_000);
 setInterval(runSchedules, 10 * 60_000);
 
+// Allowed values of each panel field (empty = use the default).
+const NFSE_RULES = {
+  NFSE_AMBIENTE: [/^[12]$/, 'Ambiente inválido'],
+  NFSE_SERIE: [/^\d{1,5}$/, 'Série: até 5 números'],
+  NFSE_COD_MUNICIPIO: [/^\d{7}$/, 'Escolha o município'],
+  NFSE_FONE: [/^(\d{10,11})?$/, 'Telefone: DDD + número'],
+  NFSE_EMAIL: [/^([^\s@]+@[^\s@]+\.[^\s@]+)?$/, 'E-mail inválido'],
+  NFSE_OP_SIMPLES: [/^[123]$/, 'Situação no Simples inválida'],
+  NFSE_REG_AP_TRIB_SN: [/^[123]$/, 'Forma de apuração inválida'],
+  NFSE_REG_ESP_TRIB: [/^[0-69]$/, 'Regime especial inválido'],
+  NFSE_COD_TRIB_NAC: [/^\d{6}$/, 'Código do serviço: 6 números (ex.: 010101)'],
+  NFSE_COD_TRIB_MUN: [/^(\d{3})?$/, 'Código municipal: 3 números'],
+  NFSE_COD_NBS: [/^(\d{9})?$/, 'Código NBS: 9 números'],
+  NFSE_PIS_COFINS_CST: [/^(\d{2})?$/, 'CST do PIS/COFINS: 2 números'],
+  NFSE_P_TOT_TRIB_SN: [/^(\d{1,2}(\.\d{1,2})?)?$/, 'Percentual de tributos inválido'],
+};
+
 async function nfseRoutes(req, res, method, p) {
+  if (p === '/api/nfse/config' && method === 'GET') {
+    const env = nfseEnv();
+    return send(res, 200, { values: Object.fromEntries(NFSE_KEYS.map((k) => [k, env[k] || ''])),
+      cert: NFSE.cred ? { cnpj: NFSE.cred.cnpj, name: NFSE.cred.name } : null, error: NFSE.cfg ? null : NFSE.error });
+  }
+  if (p === '/api/nfse/config' && method === 'PUT') {
+    if (!NFSE.cred) return send(res, 400, { error: NFSE.error || 'Certificado digital não configurado' });
+    const body = await readJson(req), values = {};
+    for (const k of NFSE_KEYS) {
+      let v = String(body[k] ?? '').trim();
+      if (k === 'NFSE_FONE') v = v.replace(/\D/g, '');
+      if (k === 'NFSE_P_TOT_TRIB_SN') v = v.replace(',', '.');
+      if (!NFSE_RULES[k][0].test(v)) return send(res, 400, { error: NFSE_RULES[k][1] });
+      values[k] = v;
+    }
+    let cfg;
+    try {
+      cfg = nfse.readConfig({ ...nfseEnv(), ...values }, NFSE.cred.cnpj);
+    } catch (err) {
+      return send(res, 400, { error: err.message });
+    }
+    for (const [k, v] of Object.entries(values)) setSetting(k, v);
+    NFSE.cfg = cfg; // takes effect now, no restart
+    delete NFSE.error;
+    console.log(`NFS-e: configuração salva no painel, ambiente ${cfg.ambiente === '1' ? 'PRODUÇÃO' : 'teste'}`);
+    return send(res, 200, { ok: true, ambiente: cfg.ambiente });
+  }
   if (p === '/api/nfse/status' && method === 'GET') {
     if (!NFSE.cfg) return send(res, 200, { enabled: false, error: NFSE.error });
     return send(res, 200, { enabled: true, ambiente: NFSE.cfg.ambiente, cnpj: NFSE.cred.cnpj, name: NFSE.cred.name, valid_to: NFSE.cred.validTo.toISOString().slice(0, 10) });

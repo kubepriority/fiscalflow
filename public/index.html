@@ -557,6 +557,7 @@
           <button data-s="cancelled">Canceladas</button>
         </div>
         <input class="search" id="nfSearch" type="search" placeholder="Buscar tomador, nº ou descrição">
+        <button class="mini" id="nfCfgBtn">Configurar</button>
         <button class="mini" id="nfSync" title="Traz as notas emitidas fora do app (Emissor Nacional) e os cancelamentos">Buscar no portal</button>
       </div>
       <div class="list" id="nfList"></div>
@@ -808,6 +809,52 @@
     <button type="button" class="btn ghost hidden" id="mBack">Voltar à lista</button>
     <button type="button" class="btn ghost" data-close>Fechar</button>
   </div></div>
+</dialog>
+<dialog id="nfCfgDlg" style="max-width:560px;width:100%">
+  <form id="nfCfgForm" method="dialog">
+    <div class="dlg-head"><h3>Configurar nota fiscal</h3>
+      <button type="button" class="icon-btn" data-close aria-label="Fechar">✕</button></div>
+    <div class="dlg-body">
+      <p class="hint" style="margin-top:0" id="nCert"></p>
+      <label class="f"><span>Ambiente</span><select id="nAmb">
+        <option value="1">Produção: as notas valem de verdade</option>
+        <option value="2">Teste: produção restrita, notas sem valor</option></select></label>
+      <div style="display:flex;gap:8px">
+        <label class="f" style="width:110px"><span>Estado</span><select id="nUf"></select></label>
+        <label class="f" style="flex:1"><span>Município onde a empresa emite</span><select id="nMun"></select><input id="nMunCode" class="hidden" inputmode="numeric" placeholder="Código IBGE, 7 números"></label>
+      </div>
+      <label class="f"><span>Código do serviço (lista nacional, 6 números)</span><input id="nTrib" inputmode="numeric" placeholder="010101"></label>
+      <p class="hint" style="margin:-4px 0 10px">Item da lista de serviços (LC 116). Ex.: 010101 = análise e desenvolvimento de sistemas. É o mesmo código usado no Emissor Nacional.</p>
+      <label class="f"><span>Situação no Simples</span><select id="nOp">
+        <option value="3">Simples Nacional (ME ou EPP)</option><option value="2">MEI</option><option value="1">Não optante pelo Simples</option></select></label>
+      <label class="f" id="nRegWrap"><span>Como o ISS é pago</span><select id="nReg">
+        <option value="1">Junto com o DAS (o normal no Simples)</option>
+        <option value="2">Tributos federais no DAS, ISS por fora</option>
+        <option value="3">Tudo por fora do DAS</option></select></label>
+      <label class="f"><span>Regime especial</span><select id="nEsp">
+        <option value="0">Nenhum</option><option value="1">Ato cooperado</option><option value="2">Estimativa</option>
+        <option value="3">Microempresa municipal</option><option value="4">Notário ou registrador</option>
+        <option value="5">Profissional autônomo</option><option value="6">Sociedade de profissionais</option><option value="9">Outros</option></select></label>
+      <div style="display:flex;gap:8px">
+        <label class="f" style="flex:1"><span>Telefone</span><input id="nFone" inputmode="tel" placeholder="(61) 99999-9999"></label>
+        <label class="f" style="flex:1.4"><span>E-mail</span><input id="nEmail" type="email"></label>
+      </div>
+      <details style="margin-top:4px"><summary class="hint" style="cursor:pointer">Avançado</summary>
+        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+          <label class="f" style="width:90px"><span>Série</span><input id="nSerie" inputmode="numeric"></label>
+          <label class="f" style="width:130px"><span>Código municipal</span><input id="nMunTrib" inputmode="numeric" placeholder="3 números"></label>
+          <label class="f" style="width:150px"><span>Código NBS</span><input id="nNbs" inputmode="numeric" placeholder="9 números"></label>
+          <label class="f" style="width:130px"><span>CST PIS/COFINS</span><input id="nCst" inputmode="numeric" placeholder="2 números"></label>
+          <label class="f" style="width:150px"><span>% de tributos na nota</span><input id="nPtot" inputmode="decimal" placeholder="6,00"></label>
+        </div>
+      </details>
+      <div class="err" id="nErr"></div>
+    </div>
+    <div class="dlg-foot"><div class="right">
+      <button type="button" class="btn ghost" data-close>Voltar</button>
+      <button type="submit" class="btn primary" id="nOk">Salvar</button>
+    </div></div>
+  </form>
 </dialog>
 <dialog id="defisDlg" style="max-width:560px;width:100%">
   <form id="defisForm" method="dialog">
@@ -1930,6 +1977,61 @@ $('#rfCobranca').addEventListener('click', async () => {
     toast(`Guia do débito de ${periodLabel(period)}: ${money(r.total)}${r.pagar_ate ? `, pagar até ${fmtDate(r.pagar_ate)}` : ''}`);
     loadTaxes();
   } catch (err) { toast(err.message); }
+});
+// ---------- NFS-e settings (panel; the certificate stays in the .env) ----------
+const UFS = { 11: 'RO', 12: 'AC', 13: 'AM', 14: 'RR', 15: 'PA', 16: 'AP', 17: 'TO', 21: 'MA', 22: 'PI', 23: 'CE', 24: 'RN', 25: 'PB', 26: 'PE', 27: 'AL',
+  28: 'SE', 29: 'BA', 31: 'MG', 32: 'ES', 33: 'RJ', 35: 'SP', 41: 'PR', 42: 'SC', 43: 'RS', 50: 'MS', 51: 'MT', 52: 'GO', 53: 'DF' };
+$('#nUf').innerHTML = '<option value=""></option>' + Object.entries(UFS).sort((a, b) => a[1].localeCompare(b[1])).map(([c, uf]) => `<option value="${c}">${uf}</option>`).join('');
+// Municipality list from the IBGE public API; if it is unreachable, the 7-digit code is typed instead.
+async function loadMunicipios(ufCode, selected = '') {
+  $('#nMun').innerHTML = '<option value="">Carregando…</option>';
+  try {
+    const r = await fetch(`https://servicodados.ibge.gov.br/api/v1/localidades/estados/${ufCode}/municipios?orderBy=nome`);
+    if (!r.ok) throw new Error();
+    const list = await r.json();
+    $('#nMun').innerHTML = '<option value="">Escolha…</option>' + list.map((m) => `<option value="${m.id}"${String(m.id) === selected ? ' selected' : ''}>${esc(m.nome)}</option>`).join('');
+    $('#nMun').classList.remove('hidden'); $('#nMunCode').classList.add('hidden');
+  } catch {
+    $('#nMun').classList.add('hidden'); $('#nMunCode').classList.remove('hidden'); $('#nMunCode').value = selected;
+  }
+}
+$('#nUf').addEventListener('change', () => { if ($('#nUf').value) loadMunicipios($('#nUf').value); });
+$('#nOp').addEventListener('change', () => $('#nRegWrap').classList.toggle('hidden', $('#nOp').value !== '3'));
+const NF_FIELDS = { NFSE_AMBIENTE: '#nAmb', NFSE_COD_TRIB_NAC: '#nTrib', NFSE_OP_SIMPLES: '#nOp', NFSE_REG_AP_TRIB_SN: '#nReg', NFSE_REG_ESP_TRIB: '#nEsp',
+  NFSE_FONE: '#nFone', NFSE_EMAIL: '#nEmail', NFSE_SERIE: '#nSerie', NFSE_COD_TRIB_MUN: '#nMunTrib', NFSE_COD_NBS: '#nNbs', NFSE_PIS_COFINS_CST: '#nCst', NFSE_P_TOT_TRIB_SN: '#nPtot' };
+let nfCfgAmb = '';
+$('#nfCfgBtn').addEventListener('click', async () => {
+  $('#nErr').textContent = '';
+  try {
+    const c = await api('GET', '/api/nfse/config'), v = c.values;
+    $('#nCert').textContent = c.cert ? `Certificado: ${c.cert.name} (${c.cert.cnpj.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5')})${c.error ? ' · ' + c.error : ''}` : (c.error || 'Certificado digital não configurado');
+    for (const [k, sel] of Object.entries(NF_FIELDS)) $(sel).value = k === 'NFSE_P_TOT_TRIB_SN' ? v[k].replace('.', ',') : v[k];
+    if (!v.NFSE_AMBIENTE) $('#nAmb').value = '2';
+    if (!v.NFSE_OP_SIMPLES) $('#nOp').value = '3';
+    if (!v.NFSE_REG_AP_TRIB_SN) $('#nReg').value = '1';
+    if (!v.NFSE_REG_ESP_TRIB) $('#nEsp').value = '0';
+    if (!v.NFSE_SERIE) $('#nSerie').value = '1';
+    $('#nRegWrap').classList.toggle('hidden', $('#nOp').value !== '3');
+    nfCfgAmb = $('#nAmb').value;
+    const mun = v.NFSE_COD_MUNICIPIO;
+    $('#nUf').value = mun ? mun.slice(0, 2) : '';
+    if (mun) loadMunicipios(mun.slice(0, 2), mun); else $('#nMun').innerHTML = '<option value="">Escolha o estado</option>';
+    $('#nOk').disabled = !c.cert;
+    $('#nfCfgDlg').showModal();
+  } catch (err) { toast(err.message); }
+});
+$('#nfCfgForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = Object.fromEntries(Object.entries(NF_FIELDS).map(([k, sel]) => [k, $(sel).value.trim()]));
+  body.NFSE_COD_MUNICIPIO = $('#nMun').classList.contains('hidden') ? $('#nMunCode').value.trim() : $('#nMun').value;
+  if (body.NFSE_AMBIENTE === '1' && nfCfgAmb !== '1' && !await ask({ title: 'Emitir em produção?',
+    message: 'Em produção as notas valem de verdade: são enviadas à Receita e ao município e entram no faturamento.', ok: 'Usar produção', danger: true })) return;
+  try {
+    await api('PUT', '/api/nfse/config', body);
+    $('#nfCfgDlg').close();
+    toast('Configuração da nota fiscal salva');
+    init(); loadNotes(); // refresh the environment badge and the notes
+  } catch (err) { $('#nErr').textContent = err.message; }
 });
 $('#backupBtn').addEventListener('click', () => { location.href = '/api/backup'; });
 $('#nfSync').addEventListener('click', async () => {

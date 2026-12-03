@@ -1,0 +1,11 @@
+# Certificado A1 da empresa (NFS-e, Portal Nacional, Integra Contador), montado só leitura.
+# Ative com COMPOSE_FILE=docker-compose.yml:docker-compose.nfse.yml no .env (no Windows fora do WSL, use ; no lugar de :).
+services:
+  contas:
+    environment:
+      NFSE_CERT_PATH: /certs/certificado.pfx
+    volumes:
+      - type: bind
+        source: ${NFSE_CERT_FILE:?Defina NFSE_CERT_FILE no .env}
+        target: /certs/certificado.pfx
+        read_only: true

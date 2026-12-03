@@ -1,0 +1,20 @@
+services:
+  contas:
+    build: .
+    image: contas-a-pagar:latest
+    container_name: contas-a-pagar
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file: .env
+    environment:
+      APP_PASSWORD: ${APP_PASSWORD:?Defina APP_PASSWORD no arquivo .env}
+      PORT: 3000
+      TZ: America/Sao_Paulo
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    volumes:
+      - contas-data:/data
+
+volumes:
+  contas-data:
+    name: contas-a-pagar-data

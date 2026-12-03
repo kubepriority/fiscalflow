@@ -1,0 +1,16 @@
+{
+  "name": "contas-a-pagar",
+  "version": "1.0.0",
+  "description": "Financeiro simples para pequenas empresas: contas a pagar e receber, NFS-e Padrão Nacional, DAS do Simples e Receita Federal (Integra Contador)",
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,10 @@
+data
+node_modules
+.git
+.env
+backups
+NF
+certs
+*.pfx
+*.p12
+*.db

@@ -1,6 +1,11 @@
-# FiscalFlow
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.png">
+    <img alt="FiscalFlow" src="docs/brand/logo-light.png" width="520">
+  </picture>
+</p>
 
-### Open Source Financial & Tax Management
+<h3 align="center">Open Source Financial & Tax Management</h3>
 
 **Suas finanças. Seus impostos. Seu controle.**
 

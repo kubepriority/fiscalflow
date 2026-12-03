@@ -851,6 +851,7 @@ async function taxRoutes(req, res, method, p) {
     try {
       return await serproRoutes(req, res, method, p);
     } catch (err) {
+      console.error(`Receita (${method} ${p}):`, err.message); // keep the Receita's answer for support
       return send(res, 502, { error: err.message });
     }
   }

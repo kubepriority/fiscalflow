@@ -1199,7 +1199,8 @@ async function serproRoutes(req, res, method, p) {
     const cfg = taxSettings();
     const receita = t.revenue ?? nfseRevenue.get(t.period).v;
     const folhas = [];
-    for (let i = monthIndex(t.period) - 12; i < monthIndex(t.period); i++) {
+    // 12 months before the competência plus the competência itself (MSG_ISN_029 asks for it on Fator R activities)
+    for (let i = monthIndex(t.period) - 12; i <= monthIndex(t.period); i++) {
       const per = fromIndex(i);
       folhas.push({ period: per, cents: cfg.prolabore && per >= cfg.prolabore_start ? cfg.prolabore : 0 });
     }

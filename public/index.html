@@ -2188,7 +2188,10 @@ function renderTaxes() {
     const st = t.status === 'paid' ? `<span class="st issued">Paga em ${fmtDate(t.paid_at)}</span>`
       : t.status === 'late' ? `<span class="st failed">Atrasada ${t.days_late} dia${t.days_late > 1 ? 's' : ''}</span>`
       : t.status === 'empty' ? (waitDecl ? '' : `<span class="st test">Nada a pagar</span>`)
+      : t.pay_until && t.pay_until !== t.due_date ? `<span class="st pending">Pagar até ${fmtDate(t.pay_until)}</span>`
       : `<span class="st pending">Vence ${fmtDate(t.due_date)}</span>`;
+    // A guia generated after the due date has its own deadline: show it once, with the original due date as a note.
+    const dueNote = !t.paid_at && t.pay_until && t.pay_until !== t.due_date ? `<small>venceu em ${fmtDate(t.due_date)}</small>` : '';
     const sub = t.kind === 'DAS'
       ? (t.revenue ? `Faturamento ${money(t.revenue)}` : 'Sem faturamento no mês')
       : esc(t.notes || '');
@@ -2208,7 +2211,7 @@ function renderTaxes() {
     return `<div class="trow tax-row">
       <div><b>${esc(t.kind)}</b><small>${periodLabel(t.period)}</small></div>
       <div><b>${esc(t.description)}</b><small>${sub}</small>${canDeclare ? '<small class="err-line">Próximo passo: enviar a declaração deste mês (botão Declarar).</small>' : waitDecl ? '' : t.status === 'late' ? '<small class="err-line">Em atraso: gere uma guia atualizada (com multa e juros) antes de pagar.</small>' : ''}</div>
-      <div class="num" style="text-align:right">${t.paid_at ? money(t.paid_amount) : taxValue(t)}<div>${st}${rfTag}</div>${t.pay_until && !t.paid_at ? `<small>pagar até ${fmtDate(t.pay_until)}</small>` : ''}</div>
+      <div class="num" style="text-align:right">${t.paid_at ? money(t.paid_amount) : taxValue(t)}<div>${st}${rfTag}</div>${dueNote}</div>
       <div class="acts">${actions(main, icons)}</div>
     </div>`;
   }).join('') : `<div class="empty">Nada aqui neste filtro.</div>`;

@@ -139,9 +139,17 @@ export class Serpro {
         res = await this.call('Declarar', 'PGDASD', 'TRANSDECLARACAO11', '1.0', dados);
         break;
       } catch (err) {
-        // MSG_ISN_031 = internal error at the Receita; on any error nothing is saved, so one retry is safe.
+        // MSG_ISN_041: the Receita already holds a record for this month (e.g. left by an ISN_031 failure) and
+        // states the right type; same values the user confirmed, so send once more with that type.
+        const fix = /MSG_ISN_041[\s\S]*O correto é (\d)/.exec(err.message);
+        if (fix && Number(fix[1]) !== dados.declaracao.tipoDeclaracao && !dados.tipoCorrigido) {
+          dados.declaracao.tipoDeclaracao = Number(fix[1]);
+          Object.defineProperty(dados, 'tipoCorrigido', { value: true }); // not sent in the JSON
+          continue;
+        }
+        // MSG_ISN_031 = internal error at the Receita; retry once. It has happened that the month still got a record.
         if (!/MSG_ISN_031/.test(err.message)) throw err;
-        if (attempt >= 1) throw new SerproError('A Receita está com instabilidade e não recebeu a declaração (nada foi enviado nem cobrado como multa). Tente de novo mais tarde.');
+        if (attempt >= 1) throw new SerproError('A Receita está com instabilidade e não confirmou o envio. Use "Conferir na Receita" antes de tentar de novo: às vezes a declaração é recebida mesmo com esse erro.');
         await sleep(8000);
       }
     }

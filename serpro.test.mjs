@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Serpro } from './serpro.js';
+import { Serpro, SerproError } from './serpro.js';
 
 // PGDAS-D body building, without calling the SERPRO.
 function stub() {
@@ -54,4 +54,18 @@ test('DEFIS body: service company, money in reais, partners with tax-free and ta
   assert.equal(e.saldoCaixaFinal, 12345.67);
   assert.equal(e.totalDespesas, 32000);
   assert.ok(e.totalEntradas >= e.aquisicoesMercadoInterno + e.importacoes + e.totalEntradasPorTransferencia + e.totalDevolucoesVendas);
+});
+
+test('declarar resends with the type the Receita asks for (MSG_ISN_041)', async () => {
+  const s = new Serpro({ key: 'k', secret: 's', cred: { cnpj: '00000000000100' }, trial: false });
+  const tipos = [];
+  s.call = async (_t, _s, _id, _v, dados) => {
+    tipos.push(dados.declaracao.tipoDeclaracao);
+    if (dados.declaracao.tipoDeclaracao === 1) throw new SerproError('[EntradaIncorreta-PGDASD-MSG_ISN_041] SN-Entregar: O tipo de declaração 1-Original não está de acordo com a base de dados. O correto é 2-Retificadora.');
+    assert.equal(JSON.stringify(dados).includes('tipoCorrigido'), false);
+    return { dados: { valoresDevidos: [{ codigoTributo: 1001, valor: 10 }], idDeclaracao: 'X' } };
+  };
+  const r = await s.declarar({ period: '2026-10', tipo: 1, receita: 1650000, folhas: [], idAtividade: 1, transmitir: true, valores: [{ codigo: 1001, cents: 1000 }] });
+  assert.deepEqual(tipos, [1, 2]);
+  assert.equal(r.id, 'X');
 });

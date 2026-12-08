@@ -54,6 +54,13 @@ db.exec(`
     paid_at TEXT NOT NULL,                -- YYYY-MM-DD
     PRIMARY KEY (bill_id, period)
   );
+  CREATE TABLE IF NOT EXISTS partials (   -- partial payments of one month; the month is paid when they reach the bill amount
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bill_id INTEGER NOT NULL REFERENCES bills(id) ON DELETE CASCADE,
+    period TEXT NOT NULL,                 -- YYYY-MM
+    amount INTEGER NOT NULL,              -- cents
+    paid_at TEXT NOT NULL                 -- YYYY-MM-DD
+  );
   CREATE TABLE IF NOT EXISTS categories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -261,9 +268,16 @@ function occurrence(bill, period) {
 
 const stmtBills = db.prepare('SELECT * FROM bills ORDER BY description');
 const stmtPaymentsRange = db.prepare('SELECT * FROM payments WHERE period BETWEEN ? AND ?');
+const stmtPartialsRange = db.prepare('SELECT id, bill_id, period, amount, paid_at FROM partials WHERE period BETWEEN ? AND ? ORDER BY paid_at, id');
 
-function itemsFor(periods, bills, payments) {
+function itemsFor(periods, bills, payments, partialRows = []) {
   const paid = new Map(payments.map((p) => [`${p.bill_id}|${p.period}`, p]));
+  const parts = new Map();
+  for (const r of partialRows) {
+    const k = `${r.bill_id}|${r.period}`;
+    if (!parts.has(k)) parts.set(k, []);
+    parts.get(k).push({ id: r.id, amount: r.amount, paid_at: r.paid_at });
+  }
   const colors = new Map(db.prepare('SELECT name, color FROM categories').all().map((c) => [c.name.toLowerCase(), c.color]));
   // Production notes sort last, so they win over test notes for the same item.
   const notes = new Map(db.prepare("SELECT id, bill_id, period, numero, ambiente, status FROM nfse WHERE status IN ('issued', 'pending') ORDER BY ambiente DESC, id")
@@ -275,6 +289,8 @@ function itemsFor(periods, bills, payments) {
       const occ = occurrence(b, period);
       if (!occ) continue;
       const pay = paid.get(`${b.id}|${period}`) || null;
+      const partials = parts.get(`${b.id}|${period}`) || [];
+      const partial_paid = partials.reduce((s, x) => s + x.amount, 0);
       items.push({
         bill_id: b.id,
         type: b.type,
@@ -291,6 +307,9 @@ function itemsFor(periods, bills, payments) {
         nf_day: b.nf_day,
         nfse: notes.get(`${b.id}|${period}`) || null,
         payment: pay && { amount: pay.amount, paid_at: pay.paid_at },
+        partials,
+        partial_paid,
+        remaining: pay ? 0 : Math.max(0, b.amount - partial_paid),
         status: pay ? 'paid' : occ.due < now ? 'late' : 'pending',
       });
     }
@@ -303,21 +322,22 @@ function monthView(period) {
   const idx = monthIndex(period);
   const from = fromIndex(idx - 24);
   const payments = stmtPaymentsRange.all(from, period);
+  const partialRows = stmtPartialsRange.all(from, period);
 
-  const items = itemsFor([period], bills, payments);
+  const items = itemsFor([period], bills, payments, partialRows);
   const prev = [];
   for (let i = idx - 24; i < idx; i++) prev.push(fromIndex(i));
-  const overdue = itemsFor(prev, bills, payments).filter((i) => i.status === 'late');
+  const overdue = itemsFor(prev, bills, payments, partialRows).filter((i) => i.status === 'late');
 
   const sum = (arr, fn) => arr.reduce((s, x) => s + fn(x), 0);
   const totalsFor = (type) => {
     const its = items.filter((i) => i.type === type);
     return {
       total: sum(its, (i) => (i.payment ? i.payment.amount : i.amount)),
-      paid: sum(its.filter((i) => i.payment), (i) => i.payment.amount),
-      open: sum(its.filter((i) => !i.payment), (i) => i.amount),
-      late: sum(its.filter((i) => i.status === 'late'), (i) => i.amount),
-      overdue_previous: sum(overdue.filter((i) => i.type === type), (i) => i.amount),
+      paid: sum(its, (i) => (i.payment ? i.payment.amount : i.partial_paid)),
+      open: sum(its, (i) => i.remaining),
+      late: sum(its.filter((i) => i.status === 'late'), (i) => i.remaining),
+      overdue_previous: sum(overdue.filter((i) => i.type === type), (i) => i.remaining),
     };
   };
   const expense = totalsFor('expense');
@@ -587,9 +607,28 @@ async function handle(req, res) {
     if (!Number.isFinite(amount) || amount < 0) return send(res, 400, { error: 'Valor inválido' });
     const paid_at = body.paid_at || today();
     if (!isDate(paid_at)) return send(res, 400, { error: 'Data de pagamento inválida' });
-    db.prepare(`INSERT INTO payments (bill_id, period, amount, paid_at) VALUES (?, ?, ?, ?)
-                ON CONFLICT(bill_id, period) DO UPDATE SET amount = excluded.amount, paid_at = excluded.paid_at`)
-      .run(bill.id, body.period, amount, paid_at);
+    const before = db.prepare('SELECT COALESCE(SUM(amount), 0) AS v FROM partials WHERE bill_id = ? AND period = ?').get(bill.id, body.period).v;
+    const upsertPayment = db.prepare(`INSERT INTO payments (bill_id, period, amount, paid_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT(bill_id, period) DO UPDATE SET amount = excluded.amount, paid_at = excluded.paid_at`);
+    if (body.partial) {
+      if (amount <= 0) return send(res, 400, { error: 'Valor inválido' });
+      db.prepare('INSERT INTO partials (bill_id, period, amount, paid_at) VALUES (?, ?, ?, ?)').run(bill.id, body.period, amount, paid_at);
+      // Reaching the bill amount closes the month as paid, with the sum of the parts.
+      const done = before + amount >= bill.amount;
+      if (done) upsertPayment.run(bill.id, body.period, before + amount, paid_at);
+      return send(res, 200, { ok: true, done });
+    }
+    // Amount is what is paid now; earlier parts count toward the month total.
+    upsertPayment.run(bill.id, body.period, before + amount, paid_at);
+    return send(res, 200, { ok: true });
+  }
+
+  const partMatch = p.match(/^\/api\/partials\/(\d+)$/);
+  if (method === 'DELETE' && partMatch) {
+    const part = db.prepare('SELECT * FROM partials WHERE id = ?').get(Number(partMatch[1]));
+    if (!part) return send(res, 404, { error: 'Pagamento parcial não encontrado' });
+    db.prepare('DELETE FROM partials WHERE id = ?').run(part.id);
+    db.prepare('DELETE FROM payments WHERE bill_id = ? AND period = ?').run(part.bill_id, part.period); // month reopens
     return send(res, 200, { ok: true });
   }
 
@@ -603,6 +642,7 @@ async function handle(req, res) {
   const payMatch = p.match(/^\/api\/payments\/(\d+)\/(\d{4}-\d{2})$/);
   if (method === 'DELETE' && payMatch) {
     db.prepare('DELETE FROM payments WHERE bill_id = ? AND period = ?').run(Number(payMatch[1]), payMatch[2]);
+    db.prepare('DELETE FROM partials WHERE bill_id = ? AND period = ?').run(Number(payMatch[1]), payMatch[2]);
     return send(res, 200, { ok: true });
   }
 
@@ -1159,7 +1199,8 @@ async function serproRoutes(req, res, method, p) {
     const cfg = taxSettings();
     const receita = t.revenue ?? nfseRevenue.get(t.period).v;
     const folhas = [];
-    for (let i = monthIndex(t.period) - 12; i < monthIndex(t.period); i++) {
+    // 12 months before the competência plus the competência itself (MSG_ISN_029 asks for it on Fator R activities)
+    for (let i = monthIndex(t.period) - 12; i <= monthIndex(t.period); i++) {
       const per = fromIndex(i);
       folhas.push({ period: per, cents: cfg.prolabore && per >= cfg.prolabore_start ? cfg.prolabore : 0 });
     }

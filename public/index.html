@@ -226,6 +226,10 @@
     padding: 12px 14px; border-top: 1px solid var(--border); cursor: pointer;
   }
   .row:first-child { border-top: 0; }
+  .today-line { display: flex; align-items: center; gap: 10px; padding: 6px 14px; background: var(--surface-2); border-top: 1px solid var(--border); color: var(--accent, #2563eb); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; }
+  .today-line::before, .today-line::after { content: ''; height: 2px; background: currentColor; opacity: .5; border-radius: 1px; }
+  .today-line::before { width: 18px; } .today-line::after { flex: 1; }
+  .today-line:first-child { border-top: 0; }
   .row:hover { background: var(--surface-2); }
   .day {
     width: 44px; height: 44px; border-radius: 12px; background: var(--surface-2);
@@ -240,6 +244,8 @@
   .row.paid .desc .t { color: var(--muted); }
   .meta { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; font-size: 12px; color: var(--muted); }
   .tag { background: var(--surface-2); border-radius: 6px; padding: 1px 6px; }
+  .row.today .day, .tag.today { background: var(--warn-soft); color: var(--warn); }
+  .tag.today { font-weight: 600; }
   .tag.late { background: var(--danger-soft); color: var(--danger); font-weight: 600; }
   .tag.paid { background: var(--paid-soft); color: var(--paid); font-weight: 600; }
   .amt { font-weight: 700; text-align: right; white-space: nowrap; }
@@ -928,11 +934,13 @@
         <label class="f"><span id="pAmountLbl">Valor pago (R$)</span><input id="pAmount" inputmode="decimal" required></label>
         <label class="f"><span id="pDateLbl">Data do pagamento</span><input id="pDate" type="date" required></label>
       </div>
+      <div id="pParts" class="hidden" style="margin-top:12px"></div>
       <div class="err" id="payErr"></div>
     </div>
     <div class="dlg-foot">
       <div class="right">
         <button type="button" class="btn ghost" data-close>Cancelar</button>
+        <button type="button" class="btn ghost" id="payPart">Lançar parcial</button>
         <button type="submit" class="btn primary" id="payOk">Confirmar pagamento</button>
       </div>
     </div>
@@ -1062,13 +1070,16 @@ function rowHtml(i, showMonth) {
   const d = i.due.split('-');
   const statusTag = i.status === 'paid'
     ? `<span class="tag paid">${t().paidOn} ${fmtDate(i.payment.paid_at)}</span>`
-    : i.status === 'late' ? `<span class="tag late">Atrasado</span>` : '';
+    : i.status === 'late' ? `<span class="tag late">Atrasado</span>`
+    : i.due === state.data?.today ? `<span class="tag today">${i.type === 'income' ? 'Recebe hoje' : 'Vence hoje'}</span>` : '';
+  const partTag = !i.payment && i.partial_paid ? `<span class="tag">Parcial · ${money(i.partial_paid)} de ${money(i.amount)}</span>` : '';
   const kindTag = `<span class="tag">${i.kind === 'installments' ? 'Parcela ' + esc(i.label) : KIND[i.kind]}</span>`;
   const cat = i.category
     ? `<span class="tag">${i.category_color ? `<span class="dot" style="background:${esc(i.category_color)}"></span>` : ''}${esc(i.category)}</span>`
     : '';
-  const shown = i.payment ? i.payment.amount : i.amount;
-  const diff = i.payment && i.payment.amount !== i.amount ? `<small>previsto ${money(i.amount)}</small>` : '';
+  const shown = i.payment ? i.payment.amount : i.remaining;
+  const diff = i.payment && i.payment.amount !== i.amount ? `<small>previsto ${money(i.amount)}</small>`
+    : !i.payment && i.partial_paid ? `<small>falta, de ${money(i.amount)}</small>` : '';
   const btn = i.payment
     ? `<button class="pay-btn done" data-unpay title="${t().undoTitle}">${t().doneBtn}</button>`
     : `<button class="pay-btn" data-pay>${t().payBtn}</button>`;
@@ -1083,9 +1094,10 @@ function rowHtml(i, showMonth) {
       nf = `<button class="nf-link" data-nf-emit>Emitir NF</button>`;
     }
   }
-  return `<div class="row ${i.status}" data-id="${i.bill_id}" data-period="${i.period}">
+  const rowCls = i.status === 'pending' && i.due === state.data?.today ? 'pending today' : i.status;
+  return `<div class="row ${rowCls}" data-id="${i.bill_id}" data-period="${i.period}">
     <div class="day"><div><b>${d[2]}</b><small>${showMonth ? shortMonth(i.period) + '/' + d[0].slice(2) : shortMonth(i.period)}</small></div></div>
-    <div class="desc"><div class="t">${esc(i.description)}</div><div class="meta">${kindTag}${cat}${statusTag}${nf}</div></div>
+    <div class="desc"><div class="t">${esc(i.description)}</div><div class="meta">${kindTag}${cat}${statusTag}${partTag}${nf}</div></div>
     <div class="amt num">${money(shown)}${diff}</div>
     ${btn}
   </div>`;
@@ -1153,8 +1165,16 @@ function render() {
 
   const filtered = items.filter((i) =>
     state.filter === 'all' ? true : state.filter === 'paid' ? !!i.payment : !i.payment);
+  const now = all.today;
+  const todayAt = now?.startsWith(all.period) ? filtered.findIndex((i) => i.due >= now) : -2; // only in the current month
+  const rows = filtered.map((i) => rowHtml(i, false));
+  if (todayAt !== -2 && rows.length) {
+    const [y, m, d] = now.split('-');
+    const wd = new Date(+y, m - 1, +d).toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
+    rows.splice(todayAt === -1 ? rows.length : todayAt, 0, `<div class="today-line"><span>Hoje · ${wd} ${d}/${m}</span></div>`);
+  }
   $('#list').innerHTML = filtered.length
-    ? filtered.map((i) => rowHtml(i, false)).join('')
+    ? rows.join('')
     : `<div class="empty">${items.length ? 'Nada aqui neste filtro.' : `${x.empty}<br>Clique em <b>${x.newBtn}</b> para começar.`}</div>`;
 }
 
@@ -1254,21 +1274,34 @@ let payItem = null;
 function openPay(item) {
   payItem = item;
   $('#payInfo').textContent = `${item.description}${item.label ? ' · parcela ' + item.label : ''} · ${t().due} ${fmtDate(item.due)}`;
-  $('#pAmount').value = centsToInput(item.amount);
+  $('#pAmount').value = centsToInput(item.remaining);
   $('#pDate').value = todayStr();
   $('#payErr').textContent = '';
+  $('#payPart').textContent = state.mode === 'income' ? 'Receber parte' : 'Pagar parte';
+  const parts = item.partials || [];
+  $('#pParts').classList.toggle('hidden', !parts.length);
+  $('#pParts').innerHTML = parts.length ? `<div style="font-size:13px;color:var(--muted);margin-bottom:6px">Já lançado: ${money(item.partial_paid)} de ${money(item.amount)} · falta ${money(item.remaining)}</div>`
+    + parts.map((x) => `<div class="prow" style="display:flex;align-items:center;gap:10px;padding:4px 0"><span>${fmtDate(x.paid_at)}</span><b class="num" style="margin-left:auto">${money(x.amount)}</b><button type="button" class="icon-btn" data-part-del="${x.id}" title="Excluir este pagamento parcial" aria-label="Excluir">✕</button></div>`).join('') : '';
   $('#payDlg').showModal();
 }
-$('#payForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
+async function submitPay(partial) {
   const amount = parseMoney($('#pAmount').value);
-  if (!Number.isFinite(amount) || amount < 0) { $('#payErr').textContent = 'Valor inválido'; return; }
+  if (!Number.isFinite(amount) || amount < 0 || (partial && amount <= 0)) { $('#payErr').textContent = 'Valor inválido'; return; }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test($('#pDate').value)) { $('#payErr').textContent = 'Data inválida'; return; }
   try {
-    await api('POST', '/api/payments', { bill_id: payItem.bill_id, period: payItem.period, amount, paid_at: $('#pDate').value });
+    const r = await api('POST', '/api/payments', { bill_id: payItem.bill_id, period: payItem.period, amount, paid_at: $('#pDate').value, partial });
     $('#payDlg').close();
-    toast(t().payDone);
+    toast(partial && !r.done ? `Parcial de ${money(amount)} lançado` : t().payDone);
     load();
   } catch (err) { $('#payErr').textContent = err.message; }
+}
+$('#payForm').addEventListener('submit', (e) => { e.preventDefault(); submitPay(false); });
+$('#payPart').addEventListener('click', () => submitPay(true));
+$('#pParts').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-part-del]'); if (!b) return;
+  if (!await ask({ title: 'Excluir parcial?', message: 'Excluir este pagamento parcial? O valor volta para "falta pagar".', ok: 'Excluir', danger: true })) return;
+  try { await api('DELETE', `/api/partials/${b.dataset.partDel}`); $('#payDlg').close(); toast('Parcial excluído'); load(); }
+  catch (err) { $('#payErr').textContent = err.message; }
 });
 
 // ---------- Bill dialog ----------
